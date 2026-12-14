@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 LINK_WITH_DESC = re.compile(r'<([^|>]+)\|([^>]+)>')
 BARE_LINK = re.compile(r'<([^|>]+)>')
+MAX_MESSAGE_BYTES = 400
 
 def cleanup_slack_msg(text):
     def link(match):
@@ -164,6 +165,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             self.stop_event.set()
 
     def post(self, msg):
+        msg = msg.encode()[:MAX_MESSAGE_BYTES].decode(errors='ignore')
         print("Posting message: " + msg)
         self.connection.privmsg(self.channel, msg)
 
