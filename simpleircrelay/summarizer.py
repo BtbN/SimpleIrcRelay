@@ -24,7 +24,9 @@ The readers are the developers of the project. They see the title and the name o
 summary: what the comment says, as plain text on one line of at most {max_length} characters. \
 No markdown, do not repeat the title or the name of the commenter.
 major: true if the comment deserves the attention of developers who do not follow this issue or pull request, \
-for example an approval, a rejection, a blocking objection, a security problem, a regression or a request for a decision.
+for example an approval, a rejection, a blocking objection, a security problem, a regression or a request for a decision. \
+Not major are for example a ping, thanks, a nit, a question or an answer about a detail, a benchmark result, \
+or the note that a remark was addressed or the branch rebased.
 
 recent_irc_lines are the lines last posted to the channel, they may be unrelated. \
 The summary is read after them, make sure it is understood in that place.
