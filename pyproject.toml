@@ -11,9 +11,14 @@ dependencies = [
   "aiosmtplib",
   "cachetools",
   "pydantic>=2",
-  "requests"
+  "requests",
+  "sqlalchemy>=2"
 ]
 requires-python = ">=3.10"
+
+[project.optional-dependencies]
+mysql = ["pymysql"]
+postgresql = ["psycopg[binary]"]
 
 [project.scripts]
 simpleircrelay = "simpleircrelay.bot:bot_main"

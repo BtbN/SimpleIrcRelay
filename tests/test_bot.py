@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -231,7 +232,8 @@ def test_reviews_are_posted_and_unsigned_requests_refused(monkeypatch, tmp_path)
 
 
 def test_short_links_persist(tmp_path):
-    path = str(tmp_path / "links.sqlite")
+    # TEST_SHORTLINK_DB is the SQLAlchemy URL of an empty database to test instead of sqlite
+    path = os.getenv("TEST_SHORTLINK_DB", str(tmp_path / "links.sqlite"))
     long_url = "https://forge.example/FFmpeg/FFmpeg/pulls/1#issuecomment-1"
     links = ShortLinks(path, "https://s.example/")
     assert links.shorten(long_url) == "https://s.example/1"
@@ -244,4 +246,6 @@ def test_short_links_persist(tmp_path):
     assert links.resolve("15") == long_url + "x" * 39
     assert links.resolve("zz") is None
     assert links.resolve("!") is None
+    assert links.resolve("z" * 12) is None
     assert links.resolve("z" * 14) is None
+    assert links.shorten(long_url.upper()) == "https://s.example/16"

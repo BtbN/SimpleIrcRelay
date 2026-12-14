@@ -80,7 +80,7 @@ by a short id are replaced by it. Requests to it have to be forwarded to
 |---|---|---|
 | `IRC_SHORTLINK_URL` | | for example `https://example.org/l/` |
 | `IRC_SHORTLINK_HOST`, `IRC_SHORTLINK_PORT` | `localhost`, `8788` | |
-| `IRC_SHORTLINK_DB` | `shortlinks.sqlite` | sqlite database of the links |
+| `IRC_SHORTLINK_DB` | `shortlinks.sqlite` | sqlite file of the links, or a [SQLAlchemy URL](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls) like `mariadb+pymysql://user:password@host/database`, the extras `mysql` and `postgresql` install the drivers |
 
 ### Mail and CI runners
 
