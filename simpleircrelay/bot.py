@@ -12,6 +12,7 @@ import irc.client
 import irc.client_aio
 
 import asyncio
+import contextvars
 import hashlib
 import hmac
 import json
@@ -25,6 +26,8 @@ from urllib.parse import quote
 
 from simpleircrelay.shortlinks import ShortLinks
 from simpleircrelay.summarizer import CommentContext, summarize_comment
+
+PRIVATE_REPOSITORY = contextvars.ContextVar('private_repository', default=False)
 
 
 LINK_WITH_DESC = re.compile(r'<([^|>]+)\|([^>]+)>')
@@ -219,7 +222,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         msg = msg.encode()[:max(0, MAX_MESSAGE_BYTES - len(link.encode()))].decode(errors='ignore')
         msg = LINE_BREAKS.sub(' ', CUT_COLOR_CODE.sub('', msg) + link)
         print("Posting message: " + msg)
-        self.posted_lines.append(FORMAT_CODES.sub('', msg))
+        if not PRIVATE_REPOSITORY.get():
+            self.posted_lines.append(FORMAT_CODES.sub('', msg))
         self.connection.privmsg(self.channel, msg)
         if self.major_channel and (major or kind in self.major_events):
             self.connection.privmsg(self.major_channel, msg)
@@ -278,6 +282,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             raise web.HTTPBadRequest()
 
         msg = json.loads(body)
+        repository = msg.get("repository") or (msg.get("run") or {}).get("repository") or {}
+        PRIVATE_REPOSITORY.set(repository.get("private", False))
         action = msg.get("action", "")
 
         if event_type == "pull_request" and action == "opened":

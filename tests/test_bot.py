@@ -146,6 +146,18 @@ def test_comments_of_private_repositories_are_not_sent_to_the_model(monkeypatch,
     assert len(lines) == 1 and not requests
 
 
+def test_lines_of_private_repositories_are_not_sent_to_the_model(monkeypatch, tmp_path):
+    async def scenario(client):
+        await forgejo_request(client, "issue_comment", comment(1, "text", private=True))
+        await forgejo_request(client, "issue_comment", comment(2, "text"))
+        await summaries_done(client)
+
+    answers = [{"summary": "summary", "major": False}]
+    lines, (request,) = asyncio.run(run_bot(monkeypatch, tmp_path, answers, scenario))
+    assert len(lines) == 2
+    assert '"recent_irc_lines":[]' in json.dumps(request["input"]).replace("\\", "")
+
+
 def test_long_lines_keep_their_link(monkeypatch, tmp_path):
     async def scenario(client):
         client.use_color = True
