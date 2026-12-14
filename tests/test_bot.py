@@ -50,6 +50,7 @@ async def run_bot(monkeypatch, tmp_path, answers, scenario):
         await asyncio.sleep(answer.pop("delay", 0))
         return web.json_response({"output": [
             {"type": "reasoning", "summary": []},
+            {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "commentary"}]},
             {"type": "message", "content": [{"type": "output_text", "text": json.dumps(answer)}]},
         ]})
 
