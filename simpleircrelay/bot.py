@@ -49,6 +49,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         self.major_channel = major_channel
         self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,tag,push,ci_failure").split(",")}
         self.pending_joins = 2 if major_channel else 1
+        self.hidden_repo = os.getenv("IRC_HIDE_REPO")
         self.short_links = None
         if "IRC_SHORTLINK_URL" in os.environ:
             self.short_links = ShortLinks(os.getenv("IRC_SHORTLINK_DB", "shortlinks.sqlite"), os.environ["IRC_SHORTLINK_URL"])
@@ -186,12 +187,17 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             self.exit_code = 1
             self.stop_event.set()
 
-    def post(self, msg, kind, major=False):
-        msg = msg.encode()[:MAX_MESSAGE_BYTES].decode(errors='ignore')
+    def post(self, msg, kind, url=None, major=False):
+        link = f" {url}" if url else ''
+        msg = msg.encode()[:max(0, MAX_MESSAGE_BYTES - len(link.encode()))].decode(errors='ignore') + link
         print("Posting message: " + msg)
         self.connection.privmsg(self.channel, msg)
         if self.major_channel and (major or kind in self.major_events):
             self.connection.privmsg(self.major_channel, msg)
+
+    def tag(self, repo_name, ref=None):
+        label = ':'.join(filter(None, (repo_name if repo_name != self.hidden_repo else None, ref)))
+        return f"[{label}] " if label else ''
 
     def shorten(self, url):
         return self.short_links.shorten(url) if self.short_links else url
@@ -311,21 +317,23 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         obj = msg.get('pull_request', msg.get('issue', {}))
         repo = msg['repository']
         user = msg['sender']
-        issue_type = 'Pull request' if msg.get('pull_request', None) else 'Issue'
+        issue_type = 'PR' if msg.get('pull_request', None) else 'Issue'
 
-        text = f"[{repo['full_name']}] {issue_type} #{obj['number']} {action}: {obj['title']} ({self.shorten(obj['html_url'])}) by {noping(user['username'])}"
-        self.post(text, action)
+        text = f"{self.tag(repo['full_name'])}{issue_type} #{obj['number']} {action} by {noping(user['username'])}: {obj['title']}"
+        self.post(text, action, self.shorten(obj['html_url']))
 
-    def format_issue_comment_text(self, repo_name, issue_type, issue_number, issue_title, comment_url, username):
-        return f"[{repo_name}] New comment on {issue_type} #{issue_number} {issue_title} ({comment_url}) by {noping(username)}"
+    def format_issue_comment_text(self, repo_name, issue_type, issue_number, issue_title, username):
+        return f"{self.tag(repo_name)}Comment on {issue_type} #{issue_number} {issue_title} by {noping(username)}"
 
     def handle_issue_comment(self, msg):
         issue = msg['issue']
         repo = msg['repository']
         user = msg['sender']
-        issue_type = 'pull request' if msg.get('is_pull', False) else 'issue'
+        issue_type = 'PR' if msg.get('is_pull', False) else 'issue'
 
         key = (repo['full_name'], issue['number'])
+
+        url = self.shorten(msg['comment']['html_url'])
 
         if key not in self.comment_buckets:
             text = self.format_issue_comment_text(
@@ -333,10 +341,9 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
                 issue_type,
                 issue['number'],
                 issue['title'],
-                self.shorten(msg['comment']['html_url']),
                 user['username'],
             )
-            self.post(text, 'comment')
+            self.post(text, 'comment', url)
             self.comment_buckets[key] = {
                 'count': 0,
                 'first_url': None,
@@ -350,7 +357,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             bucket = self.comment_buckets[key]
             bucket['count'] += 1
             if bucket['first_url'] is None:
-                bucket['first_url'] = self.shorten(msg['comment']['html_url'])
+                bucket['first_url'] = url
                 bucket['first_user'] = user['username']
 
     async def process_comment_bucket(self, key):
@@ -374,28 +381,27 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
                 bucket['issue_type'],
                 key[1],
                 bucket['issue_title'],
-                bucket['first_url'],
                 bucket['first_user'],
             )
-            self.post(text, 'comment')
+            self.post(text, 'comment', bucket['first_url'])
             return
 
         s = 's' if bucket['count'] > 1 else ''
-        text = f"[{bucket['repo_name']}] {bucket['count']} new comment{s} on {bucket['issue_type']} #{key[1]} {bucket['issue_title']} ({bucket['first_url']})"
-        self.post(text, 'comment')
+        text = f"{self.tag(bucket['repo_name'])}{bucket['count']} new comment{s} on {bucket['issue_type']} #{key[1]} {bucket['issue_title']}"
+        self.post(text, 'comment', bucket['first_url'])
 
     def handle_pr_issue_closed(self, msg):
         obj = msg.get('pull_request', msg.get('issue', {}))
         repo = msg['repository']
         user = msg['sender']
         action = 'merged' if obj.get('merged', False) else 'closed'
-        issue_type = 'Pull request' if msg.get('pull_request', None) else 'Issue'
+        issue_type = 'PR' if msg.get('pull_request', None) else 'Issue'
 
         if merge_sha := obj.get('merge_commit_sha', ''):
             self.pr_merge_sha_cache[merge_sha] = True
 
-        text = f"[{repo['full_name']}] {issue_type} #{obj['number']} {action}: {obj['title']} ({self.shorten(obj['html_url'])}) by {noping(user['username'])}"
-        self.post(text, action)
+        text = f"{self.tag(repo['full_name'])}{issue_type} #{obj['number']} {action} by {noping(user['username'])}: {obj['title']}"
+        self.post(text, action, self.shorten(obj['html_url']))
 
     def handle_create(self, msg):
         if msg.get('ref_type') != 'tag':
@@ -408,8 +414,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         sha = msg.get('sha', '')[:7]
         sha_text = f" at {sha}" if sha else ''
 
-        text = f"[{repo['full_name']}] New tag {tag}{sha_text} ({self.shorten(tag_url)}) by {noping(user['username'])}"
-        self.post(text, 'tag')
+        text = f"{self.tag(repo['full_name'])}New tag {tag}{sha_text} by {noping(user['username'])}"
+        self.post(text, 'tag', self.shorten(tag_url))
 
     def handle_push(self, msg):
         # Skip PR merges, as we just announced them as such
@@ -422,8 +428,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         ref = msg['ref'].removeprefix('refs/heads/')
         repo = msg['repository']
 
-        text = f"[{repo['full_name']}:{ref}] {msg['total_commits']} new commit{'s' if int(msg['total_commits']) > 1 else ''} ({self.shorten(msg['compare_url'])}) pushed by {noping(msg['pusher']['username'])}"
-        self.post(text, 'push')
+        text = f"{self.tag(repo['full_name'], ref)}{msg['total_commits']} new commit{'s' if int(msg['total_commits']) > 1 else ''} pushed by {noping(msg['pusher']['username'])}"
+        self.post(text, 'push', self.shorten(msg['compare_url']))
 
     def handle_action_run_failure(self, msg):
         run = msg.get('run', None)
@@ -441,8 +447,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         sha = run.get('commit_sha', '')[:7]
         suffix = f' for {sha}' if sha else ''
 
-        text = f"[{run['repository']['full_name']}:{prettyref}] CI failed in {run['workflow_id']}{suffix}: {run['title']} ({self.shorten(run['html_url'])})"
-        self.post(text, 'ci_failure')
+        text = f"{self.tag(run['repository']['full_name'], prettyref)}CI failed in {run['workflow_id']}{suffix}: {run['title']}"
+        self.post(text, 'ci_failure', self.shorten(run['html_url']))
 
     async def periodic_ci_check(self):
         while True:
