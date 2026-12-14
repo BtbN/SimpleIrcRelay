@@ -238,7 +238,13 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         return f"[{label}] " if label else ''
 
     def shorten(self, url):
-        return self.short_links.shorten(url) if self.short_links else url
+        if not self.short_links:
+            return url
+        try:
+            return self.short_links.shorten(url)
+        except Exception as e:
+            print(f"Failed to shorten link: {type(e).__name__}: {e}")
+            return url
 
     async def redirect_short_link(self, req):
         url = self.short_links.resolve(req.match_info["link_id"])
