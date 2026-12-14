@@ -12,6 +12,7 @@ import irc.client
 import irc.client_aio
 
 import asyncio
+from collections import deque
 import html
 import signal
 import sys
@@ -20,11 +21,14 @@ import re
 from urllib.parse import quote
 
 from simpleircrelay.shortlinks import ShortLinks
+from simpleircrelay.summarizer import CommentContext, summarize_comment
 
 
 LINK_WITH_DESC = re.compile(r'<([^|>]+)\|([^>]+)>')
 BARE_LINK = re.compile(r'<([^|>]+)>')
 MAX_MESSAGE_BYTES = 400
+MAX_TITLE_LENGTH = 60
+FORMAT_CODES = re.compile(r'\x03\d\d|\x0f')
 GREEN, RED, PURPLE, ORANGE, CYAN = 3, 4, 6, 7, 10
 ACTION_COLORS = {'opened': GREEN, 'reopened': GREEN, 'closed': RED, 'merged': PURPLE}
 CUT_COLOR_CODE = re.compile(r'\x03\d?$')
@@ -54,6 +58,13 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         self.pending_joins = 2 if major_channel else 1
         self.hidden_repo = os.getenv("IRC_HIDE_REPO")
         self.use_color = os.getenv("IRC_COLOR", "false").lower() == "true"
+        self.openai_api_key = os.getenv("OPENAI_API_KEY")
+        self.openai_model = os.getenv("OPENAI_MODEL", "gpt-6-luna")
+        self.openai_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        self.comment_max_length = int(os.getenv("IRC_COMMENT_MAX_LENGTH", "300"))
+        self.summary_lock = asyncio.Lock()
+        self.unsummarized_comments = {}
+        self.posted_lines = deque(maxlen=10)
         self.short_links = None
         if "IRC_SHORTLINK_URL" in os.environ:
             self.short_links = ShortLinks(os.getenv("IRC_SHORTLINK_DB", "shortlinks.sqlite"), os.environ["IRC_SHORTLINK_URL"])
@@ -139,6 +150,10 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
 
     async def shutdown(self):
         print("Shutting down...")
+        for task, msg in self.unsummarized_comments.items():
+            if not task.done():
+                task.cancel()
+                self.post_unsummarized_comment(msg)
         self.flush_comment_buckets()
         self.connection.disconnect()
 
@@ -196,6 +211,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         msg = msg.encode()[:max(0, MAX_MESSAGE_BYTES - len(link.encode()))].decode(errors='ignore')
         msg = CUT_COLOR_CODE.sub('', msg) + link
         print("Posting message: " + msg)
+        self.posted_lines.append(FORMAT_CODES.sub('', msg))
         self.connection.privmsg(self.channel, msg)
         if self.major_channel and (major or kind in self.major_events):
             self.connection.privmsg(self.major_channel, msg)
@@ -340,6 +356,14 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         return f"{self.tag(repo_name)}Comment on {issue_type} {self.number(issue_number)} {issue_title} by {self.user(username)}"
 
     def handle_issue_comment(self, msg):
+        if self.openai_api_key and not msg['repository'].get('private'):
+            task = asyncio.create_task(self.post_summarized_comment(msg))
+            self.unsummarized_comments[task] = msg
+            task.add_done_callback(self.unsummarized_comments.pop)
+        else:
+            self.post_unsummarized_comment(msg)
+
+    def post_unsummarized_comment(self, msg):
         issue = msg['issue']
         repo = msg['repository']
         user = msg['sender']
@@ -373,6 +397,42 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             if bucket['first_url'] is None:
                 bucket['first_url'] = url
                 bucket['first_user'] = user['username']
+
+    async def post_summarized_comment(self, msg):
+        issue = msg['issue']
+        repo = msg['repository']
+        issue_type = 'PR' if msg.get('is_pull', False) else 'issue'
+        title = issue['title']
+        if len(title) > MAX_TITLE_LENGTH:
+            title = title[:MAX_TITLE_LENGTH - 1] + '…'
+        head = f"{self.tag(repo['full_name'])}{issue_type} {self.number(issue['number'])} {title} | {self.user(msg['sender']['username'])}: "
+        url = self.shorten(msg['comment']['html_url'])
+        try:
+            async with self.summary_lock:
+                context = CommentContext(
+                    repository=repo['full_name'],
+                    is_pull_request=msg.get('is_pull', False),
+                    number=issue['number'],
+                    title=issue['title'],
+                    description=issue.get('body') or '',
+                    state=issue.get('state') or '',
+                    author=issue['user']['username'],
+                    labels=[label['name'] for label in issue.get('labels') or []],
+                    recent_irc_lines=list(self.posted_lines),
+                    commenter=msg['sender']['username'],
+                    comment=msg['comment'].get('body') or '',
+                )
+                summary = await summarize_comment(
+                    context,
+                    self.comment_max_length - len(FORMAT_CODES.sub('', f"{head} {url}")),
+                    api_key=self.openai_api_key,
+                    model=self.openai_model,
+                    base_url=self.openai_base_url,
+                )
+                self.post(f"{head}{summary.summary}", 'comment', url, summary.major)
+        except Exception as e:
+            print(f"Failed to summarize comment: {type(e).__name__}: {e}")
+            self.post_unsummarized_comment(msg)
 
     async def process_comment_bucket(self, key):
         while True:
