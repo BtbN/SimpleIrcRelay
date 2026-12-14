@@ -12,6 +12,9 @@ import irc.client
 import irc.client_aio
 
 import asyncio
+import hashlib
+import hmac
+import json
 from collections import deque
 import html
 import signal
@@ -58,6 +61,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,tag,push,ci_failure").split(",")}
         self.pending_joins = 2 if major_channel else 1
         self.hidden_repo = os.getenv("IRC_HIDE_REPO")
+        self.forgejo_secret = os.getenv("FORGEJO_WEBHOOK_SECRET")
         self.use_color = os.getenv("IRC_COLOR", "false").lower() == "true"
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
         self.openai_model = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -251,6 +255,12 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         return web.Response()
 
     async def sendfjmsg(self, req):
+        body = await req.read()
+        if self.forgejo_secret:
+            signature = hmac.new(self.forgejo_secret.encode(), body, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(signature.encode(), req.headers.get("X-Forgejo-Signature", "").encode(errors='surrogateescape')):
+                raise web.HTTPForbidden()
+
         event_type = req.headers.get("X-Forgejo-Event", "")
         if not event_type:
             event_type = req.headers.get("X-GitHub-Event", "")
@@ -258,7 +268,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         if not event_type:
             raise web.HTTPBadRequest()
 
-        msg = await req.json()
+        msg = json.loads(body)
         action = msg.get("action", "")
 
         if event_type == "pull_request" and action == "opened":
