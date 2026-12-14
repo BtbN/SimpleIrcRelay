@@ -41,9 +41,12 @@ def noping(username):
 
 
 class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
-    def __init__(self, channel, http_host, http_port):
+    def __init__(self, channel, major_channel, http_host, http_port):
         super().__init__()
         self.channel = channel
+        self.major_channel = major_channel
+        self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,tag,push,ci_failure").split(",")}
+        self.pending_joins = 2 if major_channel else 1
 
         self.http_host = http_host
         self.http_port = http_port
@@ -93,8 +96,15 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
     def on_welcome(self, con, event):
         print("Connected!")
         con.join(self.channel)
+        if self.major_channel:
+            con.join(self.major_channel)
 
     def on_join(self, con, event):
+        if event.source.nick != con.get_nickname():
+            return
+        self.pending_joins -= 1
+        if self.pending_joins:
+            return
         print("Joined!")
         self.future = asyncio.create_task(self.setup_server())
 
@@ -164,20 +174,22 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             self.exit_code = 1
             self.stop_event.set()
 
-    def post(self, msg):
+    def post(self, msg, kind, major=False):
         msg = msg.encode()[:MAX_MESSAGE_BYTES].decode(errors='ignore')
         print("Posting message: " + msg)
         self.connection.privmsg(self.channel, msg)
+        if self.major_channel and (major or kind in self.major_events):
+            self.connection.privmsg(self.major_channel, msg)
 
     async def sendmsg(self, req):
         msg = await req.text()
-        self.post(msg)
+        self.post(msg, 'message')
         return web.Response()
 
     async def sendslackmsg(self, req):
         msg = await req.json()
         text = cleanup_slack_msg(msg["text"])
-        self.post(text)
+        self.post(text, 'slack')
         return web.Response()
 
     async def sendfjmsg(self, req):
@@ -281,7 +293,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         issue_type = 'Pull request' if msg.get('pull_request', None) else 'Issue'
 
         text = f"[{repo['full_name']}] {issue_type} #{obj['number']} {action}: {obj['title']} ({obj['html_url']}) by {noping(user['username'])}"
-        self.post(text)
+        self.post(text, action)
 
     def format_issue_comment_text(self, repo_name, issue_type, issue_number, issue_title, comment_url, username):
         return f"[{repo_name}] New comment on {issue_type} #{issue_number} {issue_title} ({comment_url}) by {noping(username)}"
@@ -303,7 +315,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
                 msg['comment']['html_url'],
                 user['username'],
             )
-            self.post(text)
+            self.post(text, 'comment')
             self.comment_buckets[key] = {
                 'count': 0,
                 'first_url': None,
@@ -344,12 +356,12 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
                 bucket['first_url'],
                 bucket['first_user'],
             )
-            self.post(text)
+            self.post(text, 'comment')
             return
 
         s = 's' if bucket['count'] > 1 else ''
         text = f"[{bucket['repo_name']}] {bucket['count']} new comment{s} on {bucket['issue_type']} #{key[1]} {bucket['issue_title']} ({bucket['first_url']})"
-        self.post(text)
+        self.post(text, 'comment')
 
     def handle_pr_issue_closed(self, msg):
         obj = msg.get('pull_request', msg.get('issue', {}))
@@ -362,7 +374,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             self.pr_merge_sha_cache[merge_sha] = True
 
         text = f"[{repo['full_name']}] {issue_type} #{obj['number']} {action}: {obj['title']} ({obj['html_url']}) by {noping(user['username'])}"
-        self.post(text)
+        self.post(text, action)
 
     def handle_create(self, msg):
         if msg.get('ref_type') != 'tag':
@@ -376,7 +388,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         sha_text = f" at {sha}" if sha else ''
 
         text = f"[{repo['full_name']}] New tag {tag}{sha_text} ({tag_url}) by {noping(user['username'])}"
-        self.post(text)
+        self.post(text, 'tag')
 
     def handle_push(self, msg):
         # Skip PR merges, as we just announced them as such
@@ -390,7 +402,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         repo = msg['repository']
 
         text = f"[{repo['full_name']}:{ref}] {msg['total_commits']} new commit{'s' if int(msg['total_commits']) > 1 else ''} ({msg['compare_url']}) pushed by {noping(msg['pusher']['username'])}"
-        self.post(text)
+        self.post(text, 'push')
 
     def handle_action_run_failure(self, msg):
         run = msg.get('run', None)
@@ -409,7 +421,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         suffix = f' for {sha}' if sha else ''
 
         text = f"[{run['repository']['full_name']}:{prettyref}] CI failed in {run['workflow_id']}{suffix}: {run['title']} ({run['html_url']})"
-        self.post(text)
+        self.post(text, 'ci_failure')
 
     async def periodic_ci_check(self):
         while True:
@@ -501,6 +513,7 @@ async def async_bot_main():
     server = os.getenv("IRC_SERVER", "irc.libera.chat")
     port = os.getenv("IRC_PORT", "+6697")
     channel = os.getenv("IRC_CHANNEL", "#testmybot")
+    major_channel = os.getenv("IRC_MAJOR_CHANNEL")
     nick = os.getenv("IRC_NICK", "FFTrac")
 
     ssl = port.startswith("+")
@@ -509,7 +522,7 @@ async def async_bot_main():
     http_host = os.getenv("IRC_HTTP_HOST", "localhost")
     http_port = int(os.getenv("IRC_HTTP_PORT", "8787"))
 
-    client = AioSimpleIRCClient(channel, http_host, http_port)
+    client = AioSimpleIRCClient(channel, major_channel, http_host, http_port)
     return await client.run(server, port, nick, ssl)
 
 
