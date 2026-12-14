@@ -59,10 +59,12 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         super().__init__()
         self.channel = channel
         self.major_channel = major_channel
-        self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,approved,rejected,tag,push,ci_failure").split(",")}
+        self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,approved,rejected,tag,push,ci_failure,ci_recovered").split(",")}
         self.pending_joins = 2 if major_channel else 1
         self.hidden_repo = os.getenv("IRC_HIDE_REPO")
         self.forgejo_secret = os.getenv("FORGEJO_WEBHOOK_SECRET")
+        self.post_pr_ci = os.getenv("IRC_PR_CI", "false").lower() == "true"
+        self.ci_failing = TTLCache(maxsize=10000, ttl=60*60*24*30)
         self.use_color = os.getenv("IRC_COLOR", "false").lower() == "true"
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
         self.openai_model = os.getenv("OPENAI_MODEL", "gpt-6-luna")
@@ -298,8 +300,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         elif event_type == "push":
             self.launch_delayed_ci()
             self.handle_push(msg)
-        elif event_type == "action_run_failure":
-            self.handle_action_run_failure(msg)
+        elif event_type in ("action_run_failure", "action_run_success"):
+            self.handle_action_run(msg, event_type == "action_run_failure")
 
         return web.Response()
 
@@ -520,24 +522,33 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         text = f"{self.tag(repo['full_name'], ref)}{msg['total_commits']} new commit{'s' if int(msg['total_commits']) > 1 else ''} pushed by {self.user(msg['pusher']['username'])}"
         self.post(text, 'push', self.shorten(msg['compare_url']))
 
-    def handle_action_run_failure(self, msg):
+    def handle_action_run(self, msg, failed):
         run = msg.get('run', None)
         if not run:
             return
-        if run.get('event', '') != 'push':
-            return
-        if run.get('status', '') == 'cancelled':
+        if failed and run.get('status', '') != 'failure':
             return
 
         prettyref = run.get('prettyref', '')
-        if not prettyref or prettyref.startswith('#'):
+        if not prettyref:
+            return
+        is_pull = prettyref.startswith('#')
+        if not (self.post_pr_ci if is_pull else run.get('event', '') == 'push'):
+            return
+
+        key = (run['repository']['full_name'], run['workflow_id'], prettyref)
+        was_failing = self.ci_failing.get(key)
+        self.ci_failing[key] = failed
+        if failed == bool(was_failing):
             return
 
         sha = run.get('commit_sha', '')[:7]
         suffix = f' for {sha}' if sha else ''
 
-        text = f"{self.tag(run['repository']['full_name'], prettyref)}{self.color(RED, 'CI failed')} in {run['workflow_id']}{suffix}: {run['title']}"
-        self.post(text, 'ci_failure', self.shorten(run['html_url']))
+        status = self.color(RED, 'CI failed') if failed else self.color(GREEN, 'CI passing again')
+        kind = ('pr_' if is_pull else '') + ('ci_failure' if failed else 'ci_recovered')
+        text = f"{self.tag(run['repository']['full_name'], prettyref)}{status} in {run['workflow_id']}{suffix}: {run['title']}"
+        self.post(text, kind, self.shorten(run['html_url']))
 
     async def periodic_ci_check(self):
         while True:
