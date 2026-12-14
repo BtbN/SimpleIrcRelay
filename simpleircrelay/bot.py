@@ -314,12 +314,13 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             else:
                 sender_display = sender_name
 
+            separator = '\n\n' if pr_body else ''
             email_body = (
                 f"PR #{pr['number']} opened by {sender_display}\n"
                 f"URL: {pr['html_url']}\n"
                 f"Patch URL: {pr['patch_url']}\n\n"
                 f"{pr_body}\n"
-                f"{'\n\n' if pr_body else ''}{patch_content}"
+                f"{separator}{patch_content}"
             )
 
             msg = MIMEText(email_body, 'plain', 'utf-8')
