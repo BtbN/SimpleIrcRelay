@@ -97,9 +97,8 @@ async def request_summary(session, request, base_url, api_key) -> tuple[CommentS
     async with session.post(f"{base_url}/responses", json=request,
                             headers={"Authorization": f"Bearer {api_key}"}) as response:
         output = (await response.json())["output"]
-    text = "".join(part["text"]
-                   for item in output if item["type"] == "message"
-                   for part in item["content"] if part["type"] == "output_text")
+    final_message = [item for item in output if item["type"] == "message"][-1]
+    text = "".join(part["text"] for part in final_message["content"] if part["type"] == "output_text")
     result = CommentSummary.model_validate_json(text)
     result.summary = " ".join(CONTROL_CHARACTERS.sub(" ", result.summary).split())
     if not result.summary:
