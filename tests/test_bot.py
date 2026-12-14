@@ -89,22 +89,38 @@ def test_comments_are_summarized_in_order(monkeypatch, tmp_path):
         await summaries_done(client)
 
     answers = [{"summary": "rejects the patch", "major": True, "delay": 0.2},
-               {"summary": "points out\na typo\x03 " + "x" * 300, "major": False}]
+               {"summary": "points out\na typo\x03 " + "x" * 300, "major": False},
+               {"summary": "points out a typo", "major": False}]
     lines, requests = asyncio.run(run_bot(monkeypatch, tmp_path, answers, scenario))
 
     rejected = "PR #1 avcodec/foo: fix bar | a⁠lice: rejects the patch https://s.example/1"
     assert lines[2:4] == [("#all", rejected), ("#major", rejected)]
-    (channel, typo), = lines[4:]
-    assert channel == "#all"
-    assert typo.startswith("PR #2 avcodec/foo: fix bar | a⁠lice: points out a typo xxx")
-    assert typo.endswith("x… https://s.example/2")
-    assert len(typo) == 160
+    assert lines[4:] == [("#all", "PR #2 avcodec/foo: fix bar | a⁠lice: points out a typo https://s.example/2")]
 
     context = json.loads(requests[1]["input"])
     assert context["title"] == "avcodec/foo: fix bar"
     assert context["comment"] == "typo in line 3"
     assert context["recent_irc_lines"] == ["earlier line", rejected]
     assert requests[1]["model"] == "gpt-6-luna"
+
+    again, too_long, shorten = requests[2]["input"]
+    assert again == {"role": "user", "content": requests[1]["input"]}
+    assert too_long["role"] == "assistant" and json.loads(too_long["content"])["summary"].endswith("xxx")
+    assert shorten == {"role": "user", "content": "Your summary has 318 characters. Shorten it to at most 103."}
+
+
+@pytest.mark.parametrize("second_answer", [{"summary": "still much " + "too long " * 20, "major": True}, None])
+def test_summaries_the_model_does_not_shorten_are_cut_between_words(monkeypatch, tmp_path, second_answer):
+    async def scenario(client):
+        client.handle_issue_comment(comment(1, "text"))
+        await summaries_done(client)
+
+    answers = [{"summary": "much " + "too long " * 20, "major": False}, second_answer]
+    lines, _ = asyncio.run(run_bot(monkeypatch, tmp_path, answers, scenario))
+    assert [channel for channel, _ in lines] == (["#all", "#major"] if second_answer else ["#all"])
+    text = lines[0][1]
+    assert text.endswith((" too… https://s.example/1", " long… https://s.example/1"))
+    assert 150 < len(text) <= 160
 
 
 def test_comments_are_throttled_when_the_model_fails(monkeypatch, tmp_path, capsys):
