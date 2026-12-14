@@ -27,6 +27,7 @@ from simpleircrelay.summarizer import CommentContext, summarize_comment
 LINK_WITH_DESC = re.compile(r'<([^|>]+)\|([^>]+)>')
 BARE_LINK = re.compile(r'<([^|>]+)>')
 MAX_MESSAGE_BYTES = 400
+LINE_BREAKS = re.compile(r'[\r\n\0]+')
 MAX_TITLE_LENGTH = 60
 FORMAT_CODES = re.compile(r'\x03\d\d|\x0f')
 GREEN, RED, PURPLE, ORANGE, CYAN = 3, 4, 6, 7, 10
@@ -209,7 +210,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
     def post(self, msg, kind, url=None, major=False):
         link = f" {url}" if url else ''
         msg = msg.encode()[:max(0, MAX_MESSAGE_BYTES - len(link.encode()))].decode(errors='ignore')
-        msg = CUT_COLOR_CODE.sub('', msg) + link
+        msg = LINE_BREAKS.sub(' ', CUT_COLOR_CODE.sub('', msg) + link)
         print("Posting message: " + msg)
         self.posted_lines.append(FORMAT_CODES.sub('', msg))
         self.connection.privmsg(self.channel, msg)
