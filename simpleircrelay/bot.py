@@ -34,7 +34,8 @@ LINE_BREAKS = re.compile(r'[\r\n\0]+')
 MAX_TITLE_LENGTH = 60
 FORMAT_CODES = re.compile(r'\x03\d\d|\x0f')
 GREEN, RED, PURPLE, ORANGE, CYAN = 3, 4, 6, 7, 10
-ACTION_COLORS = {'opened': GREEN, 'reopened': GREEN, 'closed': RED, 'merged': PURPLE}
+ACTION_COLORS = {'opened': GREEN, 'reopened': GREEN, 'closed': RED, 'merged': PURPLE, 'approved': GREEN, 'rejected': RED}
+REVIEW_ACTIONS = {'pull_request_approved': 'approved', 'pull_request_rejected': 'rejected'}
 CUT_COLOR_CODE = re.compile(r'\x03\d?$')
 
 def cleanup_slack_msg(text):
@@ -58,7 +59,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         super().__init__()
         self.channel = channel
         self.major_channel = major_channel
-        self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,tag,push,ci_failure").split(",")}
+        self.major_events = {kind.strip() for kind in os.getenv("IRC_MAJOR_EVENTS", "message,slack,opened,reopened,closed,merged,approved,rejected,tag,push,ci_failure").split(",")}
         self.pending_joins = 2 if major_channel else 1
         self.hidden_repo = os.getenv("IRC_HIDE_REPO")
         self.forgejo_secret = os.getenv("FORGEJO_WEBHOOK_SECRET")
@@ -282,6 +283,8 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
             self.launch_delayed_ci()
         elif event_type == "pull_request" and action == "closed":
             self.handle_pr_issue_closed(msg)
+        elif event_type in REVIEW_ACTIONS:
+            self.handle_pr_issue_opened(msg, REVIEW_ACTIONS[event_type])
         elif event_type == "issues" and action == "opened":
             self.handle_pr_issue_opened(msg, action)
         elif event_type == "issues" and action == "reopened":
