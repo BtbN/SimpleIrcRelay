@@ -26,7 +26,11 @@ No markdown, do not repeat the title or the name of the commenter.
 major: true if the comment deserves the attention of developers who do not follow this issue or pull request, \
 for example an approval, a rejection, a blocking objection, a security problem, a regression or a request for a decision. \
 Not major are for example a ping, thanks, a nit, a question or an answer about a detail, a benchmark result, \
-or the note that a remark was addressed or the branch rebased.
+or the note that a remark was addressed or the branch rebased. \
+An LLM based review, usually by Forgejo_Fairy, does not warrant a classification as major. It's directed at the PR author, \
+who will get a ping about it either way. \
+Only if it points out something truly extraordinary, like suspected malicious intent or other things of that magnitude, \
+should it ever be classed as major.
 
 recent_irc_lines are the lines last posted to the channel, they may be unrelated. \
 The summary is read after them, make sure it is understood in that place.
