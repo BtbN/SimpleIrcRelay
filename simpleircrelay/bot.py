@@ -396,7 +396,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
         issue = msg['issue']
         repo = msg['repository']
         user = msg['sender']
-        issue_type = 'PR' if msg.get('is_pull', False) else 'issue'
+        issue_type = 'PR' if msg.get('is_pull', False) else 'Issue'
 
         key = (repo['full_name'], issue['number'])
 
@@ -430,7 +430,7 @@ class AioSimpleIRCClient(irc.client_aio.AioSimpleIRCClient):
     async def post_summarized_comment(self, msg):
         issue = msg['issue']
         repo = msg['repository']
-        issue_type = 'PR' if msg.get('is_pull', False) else 'issue'
+        issue_type = 'PR' if msg.get('is_pull', False) else 'Issue'
         title = issue['title']
         if len(title) > MAX_TITLE_LENGTH:
             title = title[:MAX_TITLE_LENGTH - 1] + '…'
